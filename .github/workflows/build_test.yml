@@ -1,0 +1,152 @@
+# Build and test workflow for Hysteria fork
+# Triggers on push to master/develop and on manual workflow dispatch
+# Builds binaries for Linux, Windows, and macOS
+
+name: Build & Test Fork
+
+on:
+  push:
+    branches:
+      - master
+      - userpass_outbound
+    paths:
+      - 'cmd/**'
+      - 'app/**'
+      - 'lib/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/build-fork.yml'
+  
+  pull_request:
+    branches:
+      - master
+      - develop
+      - main
+  
+  # Allows manual trigger from Actions tab
+  workflow_dispatch:
+
+jobs:
+  # Job 1: Run tests
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version: ['1.22', '1.23']
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Go ${{ matrix.go-version }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: true
+
+      - name: Run tests
+        run: go test -v -race -timeout 10m ./...
+
+      - name: Run vet
+        run: go vet ./...
+
+  # Job 2: Build for all platforms
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: test
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+
+      - name: Get version info
+        id: version
+        run: |
+          VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo "dev-$(git rev-parse --short HEAD)")
+          BUILD_DATE=$(date -u '+%Y-%m-%d_%H:%M:%S')
+          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          echo "build_date=${BUILD_DATE}" >> $GITHUB_OUTPUT
+          echo "Version: ${VERSION}"
+          echo "Build Date: ${BUILD_DATE}"
+
+      - name: Build Linux AMD64
+        run: |
+          mkdir -p build
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+          go build -ldflags="-s -w" \
+          -o build/hysteria-linux-amd64 \
+          ./cmd/hysteria
+
+      - name: Build Linux ARM64
+        run: |
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+          go build -ldflags="-s -w" \
+          -o build/hysteria-linux-arm64 \
+          ./cmd/hysteria
+
+      - name: Build Linux ARMv7
+        run: |
+          GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 \
+          go build -ldflags="-s -w" \
+          -o build/hysteria-linux-armv7 \
+          ./cmd/hysteria
+
+      - name: Build Windows AMD64
+        run: |
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+          go build -ldflags="-s -w" \
+          -o build/hysteria-windows-amd64.exe \
+          ./cmd/hysteria
+
+      - name: Build macOS AMD64
+        run: |
+          GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 \
+          go build -ldflags="-s -w" \
+          -o build/hysteria-darwin-amd64 \
+          ./cmd/hysteria
+
+      - name: Build macOS ARM64 (Apple Silicon)
+        run: |
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 \
+          go build -ldflags="-s -w" \
+          -o build/hysteria-darwin-arm64 \
+          ./cmd/hysteria
+
+      - name: Create checksums
+        run: |
+          cd build
+          sha256sum * > SHA256SUMS
+          ls -lh
+          echo "=== SHA256 Checksums ==="
+          cat SHA256SUMS
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hysteria-${{ steps.version.outputs.version }}-builds
+          path: build/
+          retention-days: 30
+          compression-level: 6
+
+      - name: Build summary
+        run: |
+          echo "✅ Build completed successfully!"
+          echo ""
+          echo "📦 Build Info:"
+          echo "  Version: ${{ steps.version.outputs.version }}"
+          echo "  Build Date: ${{ steps.version.outputs.build_date }}"
+          echo "  Branch: ${{ github.ref_name }}"
+          echo "  Commit: ${{ github.sha }}"
+          echo ""
+          echo "📁 Artifacts created:"
+          ls -lh build/
